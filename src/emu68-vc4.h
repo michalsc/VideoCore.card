@@ -125,6 +125,12 @@ struct VC4Base {
     volatile ULONG          vc4_VBlankCount;
     volatile ULONG          vc4_SpriteWord;
     volatile UBYTE          vc4_SpritePending;
+
+    /* Display lists replaced by SetPanning, freed once the HVS no longer reads them */
+    ULONG                   vc4_RetireList[8];
+    ULONG                   vc4_RetireTime[8];
+    UBYTE                   vc4_RetireFrame[8];
+    UBYTE                   vc4_RetireCount;
 };
 
 void bug(const char * restrict format, ...);

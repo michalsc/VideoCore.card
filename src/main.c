@@ -287,6 +287,7 @@ static int FindCard(REGARG(struct BoardInfo* bi, "a0"), REGARG(struct VC4Base *V
     bug("[VC] Physical display size: %ld x %ld\n", (ULONG)VC4Base->vc4_DispSize.width, (ULONG)VC4Base->vc4_DispSize.height);
 
     VC4Base->vc4_ActivePlane = -1;
+    VC4Base->vc4_RetireCount = 0;
 
     VC4Base->vc4_VideoCore6 = 0;
 
