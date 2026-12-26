@@ -21,6 +21,7 @@ add_executable(VideoCore.card
     src/mbox.c
     src/vc4.c
     src/vc6.c
+    src/vc7.c
     src/support.c
     src/debug.c
     src/end.c

@@ -58,6 +58,21 @@ struct VC4Base {
     uint32_t                vc4_Pitch;
     uint16_t                vc4_Enabled;
     uint8_t                 vc4_VideoCore6;
+    uint8_t                 vc4_VideoCore7;
+    uint8_t                 vc4_VC7IsD0;
+
+    ULONG                   vc4_VC7DlistBase;
+    ULONG                   vc4_VC7FbAddr;
+    UWORD                   vc4_VC7Width;
+    UWORD                   vc4_VC7Height;
+    UWORD                   vc4_VC7Pitch;
+    ULONG                   vc4_VC7Fmt;
+    ULONG *                 vc4_VC7SpriteBuf;
+    ULONG                   vc4_VC7SpritePos0Idx;
+    ULONG                   vc4_VC7SpritePos2Idx;
+    ULONG                   vc4_VC7SpritePtr1Idx;
+    UWORD                   vc4_VC7DstX;
+    UWORD                   vc4_VC7DstY;
 
     struct Size             vc4_DispSize;
 
