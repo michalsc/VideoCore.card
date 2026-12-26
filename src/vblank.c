@@ -44,6 +44,16 @@
 
 #define PV_INT_VFP_START    (1UL << 7)      /* start of the vertical front porch: the picture is over */
 
+/* BCM2712 (VC7) Display L2 Interrupt Controller (disp_intr@107c502000 -> M68k 0xf4502000) */
+#define VC7_DISP_INTR_BASE      0xf4502000UL
+#define VC7_DISP_INTR_GIC_IRQ   (97UL + 32UL)   /* GIC_SPI 97 -> GIC ID 129 */
+#define VC7_L2_CPU_STATUS       0x00UL
+#define VC7_L2_CPU_CLEAR        0x08UL
+#define VC7_L2_CPU_MASK_STATUS  0x0cUL
+#define VC7_L2_CPU_MASK_SET     0x10UL          /* write 1 to mask (disable) */
+#define VC7_L2_CPU_MASK_CLEAR   0x14UL          /* write 1 to unmask (enable) */
+#define VC7_HVS_CH0_EOF_BIT     (1UL << 2)      /* HVS channel 0 end-of-frame */
+
 /*
     ARM interrupt controller of the BCM2836/2837 (irq-bcm2835.c), whose GPU interrupts the local controller of
     the cores passes on to the ARM. One enable and one disable register per bank, write 1 to act.
@@ -84,13 +94,55 @@ static inline void ARMCtrl_Write(ULONG reg, ULONG irq)
     wr32le((volatile uint32_t *)(ARMCTRL_BASE + reg + ((irq >> 5) - 1) * 4), 1UL << (irq & 31));
 }
 
+static inline BOOL VBlank_SourceIsEnabled(struct VC4Base *VC4Base)
+{
+    if (VC4Base->vc4_VideoCore7)
+        return (PV_Read(VC4Base, VC7_L2_CPU_MASK_STATUS) & VC7_HVS_CH0_EOF_BIT) == 0;
+    return (PV_Read(VC4Base, PV_INTEN) & PV_INT_VFP_START) != 0;
+}
+
+static inline void VBlank_SourceDisable(struct VC4Base *VC4Base)
+{
+    if (VC4Base->vc4_VideoCore7)
+        PV_Write(VC4Base, VC7_L2_CPU_MASK_SET, VC7_HVS_CH0_EOF_BIT);
+    else
+        PV_Write(VC4Base, PV_INTEN, 0);
+}
+
+static inline void VBlank_SourceClear(struct VC4Base *VC4Base)
+{
+    if (VC4Base->vc4_VideoCore7)
+        PV_Write(VC4Base, VC7_L2_CPU_CLEAR, VC7_HVS_CH0_EOF_BIT);
+    else
+        PV_Write(VC4Base, PV_INTSTAT, PV_INT_VFP_START);
+}
+
+static inline void VBlank_SourceEnable(struct VC4Base *VC4Base)
+{
+    if (VC4Base->vc4_VideoCore7)
+        PV_Write(VC4Base, VC7_L2_CPU_MASK_CLEAR, VC7_HVS_CH0_EOF_BIT);
+    else
+        PV_Write(VC4Base, PV_INTEN, PV_INT_VFP_START);
+}
+
+static inline BOOL VBlank_SourcePending(struct VC4Base *VC4Base)
+{
+    if (VC4Base->vc4_VideoCore7)
+        return (PV_Read(VC4Base, VC7_L2_CPU_STATUS) & VC7_HVS_CH0_EOF_BIT) != 0;
+    return (PV_Read(VC4Base, PV_INTSTAT) & PV_INT_VFP_START) != 0;
+}
+
 /*
-    The interrupt of the pixelvalve, from its "interrupts" property, 0 when it cannot be found.
+    The interrupt of the pixelvalve (or HVS disp_intr on VC7), from its "interrupts" property, 0 when not found.
+      VC7: GIC SPI 97 (GIC ID 129) of disp_intr@7c502000 (HVS ch0-eof = bit 2).
       VC6: type, number, flags. A SPI (type 0) has the GIC id number + 32.
       VC4: bank, bit. Banks 1 and 2 are the GPU interrupts, returned as bank << 5 | bit.
 */
 static ULONG VBlank_FindIrq(struct VC4Base *VC4Base)
 {
+    if (VC4Base->vc4_VideoCore7)
+        return VC7_DISP_INTR_GIC_IRQ;
+
     APTR DeviceTreeBase = VC4Base->vc4_DeviceTreeBase;
     ULONG irq = 0;
     APTR key = DT_OpenKey(VC4Base->vc4_VideoCore6 ? PV2_NODE_VC6 : PV2_NODE_VC4);
@@ -160,10 +212,10 @@ static ULONG VBlank_Interrupt(REGARG(struct BoardInfo *bi, "a1"))
     struct ExecBase *SysBase = VC4Base->vc4_SysBase;
     BOOL waiting;
 
-    if ((PV_Read(VC4Base, PV_INTSTAT) & PV_INT_VFP_START) == 0)
+    if (!VBlank_SourcePending(VC4Base))
         return 0;
 
-    PV_Write(VC4Base, PV_INTSTAT, PV_INT_VFP_START);    /* write 1 to clear */
+    VBlank_SourceClear(VC4Base);                        /* write 1 to clear */
     VC4Base->vc4_VBlankCount++;
 
     /* Nobody waits and nothing is double buffered: switch the interrupt off until SetInterrupt() is called or a
@@ -171,7 +223,7 @@ static ULONG VBlank_Interrupt(REGARG(struct BoardInfo *bi, "a1"))
        interrupt on again, a word queued before it is written below. */
     waiting = !((bi->WaitQ.mlh_Head == NULL || bi->WaitQ.mlh_Head->mln_Succ == NULL) && bi->DoubleBufferList == NULL);
     if (!waiting)
-        PV_Write(VC4Base, PV_INTEN, 0);
+        VBlank_SourceDisable(VC4Base);
 
     /* The flag is cleared before the word is read: a word queued meanwhile sets it again */
     if (VC4Base->vc4_SpritePending)
@@ -206,10 +258,10 @@ asm(
    set is a vertical blank about to be served, which must not be lost. */
 static void VBlank_Arm(struct VC4Base *VC4Base)
 {
-    if ((PV_Read(VC4Base, PV_INTEN) & PV_INT_VFP_START) == 0)
+    if (!VBlank_SourceIsEnabled(VC4Base))
     {
-        PV_Write(VC4Base, PV_INTSTAT, PV_INT_VFP_START);
-        PV_Write(VC4Base, PV_INTEN, PV_INT_VFP_START);
+        VBlank_SourceClear(VC4Base);
+        VBlank_SourceEnable(VC4Base);
     }
 }
 
@@ -218,7 +270,7 @@ static void VBlank_Arm(struct VC4Base *VC4Base)
 static BOOL VBlank_SetInterrupt(REGARG(struct BoardInfo *b, "a0"), REGARG(BOOL enable, "d0"))
 {
     struct VC4Base *VC4Base = (struct VC4Base *)b->CardBase;
-    BOOL previous = (PV_Read(VC4Base, PV_INTEN) & PV_INT_VFP_START) != 0;
+    BOOL previous = VBlank_SourceIsEnabled(VC4Base);
 
     if (0)
     {
@@ -228,7 +280,7 @@ static BOOL VBlank_SetInterrupt(REGARG(struct BoardInfo *b, "a0"), REGARG(BOOL e
     if (enable)
         VBlank_Arm(VC4Base);
     else if (!VC4Base->vc4_SpritePending)
-        PV_Write(VC4Base, PV_INTEN, 0);
+        VBlank_SourceDisable(VC4Base);
 
     return previous;
 }
@@ -257,7 +309,7 @@ static BOOL VBlank_AddServer(struct VC4Base *VC4Base, struct BoardInfo *bi, ULON
     struct ExecBase *SysBase = VC4Base->vc4_SysBase;
     struct Library *GIC400_Base;
 
-    if (!VC4Base->vc4_VideoCore6)
+    if (!VC4Base->vc4_VideoCore6 && !VC4Base->vc4_VideoCore7)
     {
         bi->HardInterrupt.is_Node.ln_Type = NT_INTERRUPT;
         bi->HardInterrupt.is_Node.ln_Pri = 0;
@@ -327,7 +379,9 @@ BOOL VBlank_Init(struct BoardInfo *bi)
     struct VC4Base *VC4Base = (struct VC4Base *)bi->CardBase;
     ULONG irq;
 
-    if (VC4Base->vc4_VideoCore6)
+    if (VC4Base->vc4_VideoCore7)
+        VC4Base->vc4_VBlankPV = VC7_DISP_INTR_BASE;
+    else if (VC4Base->vc4_VideoCore6)
         VC4Base->vc4_VBlankPV = PV2_BASE_VC6;
     else if (VBlank_HasARMCtrl(VC4Base))
         VC4Base->vc4_VBlankPV = PV2_BASE_VC4;
@@ -345,25 +399,34 @@ BOOL VBlank_Init(struct BoardInfo *bi)
     }
 
     /* An OS restart resets neither the interrupt controller nor the pixelvalve: PV_INTEN may still be armed by
-       the previous session. Start from scratch. */
-    PV_Write(VC4Base, PV_INTEN, 0);
-    PV_Write(VC4Base, PV_INTSTAT, PV_INT_VFP_START);
+       the previous session. On VC7, disp_intr is a shared 32-bit level-triggered L2 intc, so mask & clear all
+       32 lines before enabling GIC SPI 97 to prevent a level-triggered IRQ storm from unrelated sources. */
+    if (VC4Base->vc4_VideoCore7) {
+        PV_Write(VC4Base, VC7_L2_CPU_MASK_SET, 0xFFFFFFFFUL);
+        PV_Write(VC4Base, VC7_L2_CPU_CLEAR,    0xFFFFFFFFUL);
+    } else {
+        VBlank_SourceDisable(VC4Base);
+        VBlank_SourceClear(VC4Base);
+    }
 
     bi->HardInterrupt.is_Data = bi;
 
     if (!VBlank_AddServer(VC4Base, bi, irq))
         return FALSE;
 
-    /* Being registered does not mean that the interrupt arrives: let the pixelvalve raise one and see it come.
+    /* Being registered does not mean that the interrupt arrives: let the source raise one and see it come.
        If nothing comes, undo everything and stay on the polling of WaitVerticalSync(). */
     VC4Base->vc4_VBlankCount = 0;
-    PV_Write(VC4Base, PV_INTSTAT, PV_INT_VFP_START);
-    PV_Write(VC4Base, PV_INTEN, PV_INT_VFP_START);
+    VBlank_SourceClear(VC4Base);
+    VBlank_SourceEnable(VC4Base);
 
-    for (ULONG n = 0; n < VBLANK_TEST_READS && VC4Base->vc4_VBlankCount == 0; n++)
-        (void)PV_Read(VC4Base, PV_INTSTAT);
+    /* Wait up to ~50 ms (a few frames at 60 Hz) for the first interrupt to arrive.
+       On BCM2712 (2.4 GHz), 1M MMIO reads can finish in < 16.67 ms, so allow 10M reads on VC7. */
+    ULONG test_reads = VC4Base->vc4_VideoCore7 ? (VBLANK_TEST_READS * 10UL) : VBLANK_TEST_READS;
+    for (ULONG n = 0; n < test_reads && VC4Base->vc4_VBlankCount == 0; n++)
+        (void)VBlank_SourcePending(VC4Base);
 
-    PV_Write(VC4Base, PV_INTEN, 0);
+    VBlank_SourceDisable(VC4Base);
 
     if (VC4Base->vc4_VBlankCount == 0)
     {
@@ -390,7 +453,7 @@ void VBlank_Exit(struct VC4Base *VC4Base)
     if (VC4Base->vc4_VBlankInterrupt == NULL)
         return;
 
-    PV_Write(VC4Base, PV_INTEN, 0);
+    VBlank_SourceDisable(VC4Base);
     VBlank_RemServer(VC4Base, VC4Base->vc4_VBlankIrq, VC4Base->vc4_VBlankInterrupt);
 
     VC4Base->vc4_VBlankInterrupt = NULL;

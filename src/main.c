@@ -30,6 +30,7 @@
 #include "support.h"
 #include "vc4.h"
 #include "vc6.h"
+#include "vc7.h"
 #include "unicam.h"
 #include "buddyalloc.h"
 #include "vblank.h"
@@ -213,8 +214,26 @@ static int FindCard(REGARG(struct BoardInfo* bi, "a0"), REGARG(struct VC4Base *V
         }
     }
 
+    /* Detect BCM2712 (Pi 5 / CM5, VideoCore VII / SCALER6) before /soc ranges translation */
+    VC4Base->vc4_VideoCore7 = 0;
+    key = DT_OpenKey("/emu68/bcm2712-hvs");
+    if (key)
+    {
+        const ULONG *reg = DT_GetPropValue(DT_FindProperty(key, "reg"));
+        const ULONG *mbox_reg = DT_GetPropValue(DT_FindProperty(key, "mbox-reg"));
+        if (reg != NULL && reg[0] != 0)
+        {
+            VC4Base->vc4_VideoCore7 = 1;
+            VC4Base->vc4_HVS = (APTR)reg[0];
+            if (mbox_reg != NULL && mbox_reg[0] != 0)
+                VC4Base->vc4_MailBox = (APTR)mbox_reg[0];
+            bug("[VC] VideoCore7 (BCM2712 HVS @ %08lx) detected\n", (ULONG)VC4Base->vc4_HVS);
+        }
+        DT_CloseKey(key);
+    }
+
     /* Open /soc key and learn about VC4 to CPU mapping. Use it to adjust the addresses obtained above */
-    key = DT_OpenKey("/soc");
+    key = VC4Base->vc4_VideoCore7 ? NULL : DT_OpenKey("/soc");
     if (key)
     {
         int size_cells = 1;
@@ -279,9 +298,18 @@ static int FindCard(REGARG(struct BoardInfo* bi, "a0"), REGARG(struct VC4Base *V
 
     bug("[VC] Memory base at %08lx, size %ldMB\n", (ULONG)bi->MemoryBase, bi->MemorySize / (1024*1024));
 
-    while (VC4Base->vc4_DispSize.width == 0 || VC4Base->vc4_DispSize.height == 0)
+    if (VC4Base->vc4_VideoCore7)
     {
-        VC4Base->vc4_DispSize = get_display_size(VC4Base);
+        VC7_InitHVS(VC4Base);
+    }
+
+    if (VC4Base->vc4_DispSize.width == 0 || VC4Base->vc4_DispSize.height == 0)
+    {
+        ULONG tries = 0;
+        while ((VC4Base->vc4_DispSize.width == 0 || VC4Base->vc4_DispSize.height == 0) && tries++ < 10)
+        {
+            VC4Base->vc4_DispSize = get_display_size(VC4Base);
+        }
     }
 
     bug("[VC] Physical display size: %ld x %ld\n", (ULONG)VC4Base->vc4_DispSize.width, (ULONG)VC4Base->vc4_DispSize.height);
@@ -336,7 +364,9 @@ static void vc4_Task()
     struct VC4Base *VC4Base = me->tc_UserData;
     struct MsgPort *port = CreateMsgPort();
     ULONG sigset;
-    volatile ULONG *stat = (ULONG*)(0xf2400000 + SCALER_DISPSTAT1);
+    volatile ULONG *stat = VC4Base->vc4_VideoCore7
+        ? VC7_GetStatAddr(VC4Base)
+        : (ULONG*)(0xf2400000 + SCALER_DISPSTAT1);
 
     port->mp_Node.ln_Name = "VideoCore";
     AddPort(port);
@@ -362,13 +392,17 @@ static void vc4_Task()
                             kernel_start = BUDDY_OFFSET(new_scaling_kernel);
 
                             if (vmsg->SetKernel.kernel) {
-                                if (VC4Base->vc4_VideoCore6)
+                                if (VC4Base->vc4_VideoCore7)
+                                    compute_scaling_kernel((uint32_t *)VC4Base->vc4_VC7DlistBase, kernel_start, vmsg->SetKernel.b, vmsg->SetKernel.c);
+                                else if (VC4Base->vc4_VideoCore6)
                                     compute_scaling_kernel((uint32_t *)0xf2404000, kernel_start, vmsg->SetKernel.b, vmsg->SetKernel.c);
                                 else
                                     compute_scaling_kernel((uint32_t *)0xf2402000, kernel_start, vmsg->SetKernel.b, vmsg->SetKernel.c);
                             }
                             else {
-                                if (VC4Base->vc4_VideoCore6)
+                                if (VC4Base->vc4_VideoCore7)
+                                    compute_nearest_neighbour_kernel((uint32_t *)VC4Base->vc4_VC7DlistBase, kernel_start);
+                                else if (VC4Base->vc4_VideoCore6)
                                     compute_nearest_neighbour_kernel((uint32_t *)0xf2404000, kernel_start);
                                 else
                                     compute_nearest_neighbour_kernel((uint32_t *)0xf2402000, kernel_start);
@@ -543,7 +577,36 @@ static int InitCard(REGARG(struct BoardInfo* bi, "a0"), REGARG(const char **Tool
 
     bi->MemoryClock = CLOCK_HZ;
 
-    if (VC4Base->vc4_VideoCore6)
+    if (VC4Base->vc4_VideoCore7)
+    {
+        bi->SetSwitch = (void *)VC7_SetSwitch;
+        bi->SetColorArray = (void *)VC7_SetColorArray;
+        bi->SetDAC = (void *)VC7_SetDAC;
+        bi->SetGC = (void *)VC7_SetGC;
+        bi->SetPanning = (void *)VC7_SetPanning;
+        bi->CalculateBytesPerRow = (void *)VC6_CalculateBytesPerRow;
+        bi->CalculateMemory = (void *)VC6_CalculateMemory;
+        bi->GetCompatibleFormats = (void *)VC6_GetCompatibleFormats;
+        bi->SetDisplay = (void *)VC7_SetDisplay;
+
+        bi->ResolvePixelClock = (void *)VC6_ResolvePixelClock;
+        bi->GetPixelClock = (void *)VC6_GetPixelClock;
+        bi->SetClock = (void *)VC6_SetClock;
+
+        bi->SetMemoryMode = (void *)VC6_SetMemoryMode;
+        bi->SetWriteMask = (void *)VC6_SetWriteMask;
+        bi->SetClearMask = (void *)VC6_SetClearMask;
+        bi->SetReadPlane = (void *)VC6_SetReadPlane;
+
+        bi->WaitVerticalSync = (void *)VC7_WaitVerticalSync;
+        bi->GetVBeamPos = (void *)VC7_GetVBeamPos;
+
+        bi->SetSprite = (void *)VC7_SetSprite;
+        bi->SetSpritePosition = (void *)VC7_SetSpritePosition;
+        bi->SetSpriteImage = (void *)VC7_SetSpriteImage;
+        bi->SetSpriteColor = (void *)VC7_SetSpriteColor;
+    }
+    else if (VC4Base->vc4_VideoCore6)
     {
 // Basic P96 functions needed for "dumb frame buffer" operation
         bi->SetSwitch = (void *)VC6_SetSwitch;
@@ -681,38 +744,47 @@ static int InitCard(REGARG(struct BoardInfo* bi, "a0"), REGARG(const char **Tool
 
     Disable();
 
-    volatile ULONG *stat = (ULONG*)(0xf2400000 + SCALER_DISPSTAT1);
+    volatile ULONG *stat = VC4Base->vc4_VideoCore7
+        ? VC7_GetStatAddr(VC4Base)
+        : (ULONG*)(0xf2400000 + SCALER_DISPSTAT1);
 
-    ULONG cnt1 = *stat & LE32(0x3f << 12);
+    ULONG frame_mask = VC4Base->vc4_VideoCore7 ? LE32(0x3f << 16) : LE32(0x3f << 12);
+    ULONG cnt1 = *stat & frame_mask;
     ULONG cnt2;
+    ULONG guard = 0;
 
     /* Wait for the very next frame */
-    do { cnt2 = *stat & LE32(0x3f << 12); } while(cnt2 == cnt1);
+    do { cnt2 = *stat & frame_mask; if (++guard > 5000000UL) break; } while(cnt2 == cnt1);
     
     /* Get current tick number */
     ULONG tick1 = LE32(*(volatile uint32_t*)0xf2003004);
 
     /* Wait for the very next frame */
-    do { cnt1 = *stat & LE32(0x3f << 12); } while(cnt2 == cnt1);
+    guard = 0;
+    do { cnt1 = *stat & frame_mask; if (++guard > 5000000UL) break; } while(cnt2 == cnt1);
 
     /* Get current tick number */
     ULONG tick2 = LE32(*(volatile uint32_t*)0xf2003004);
 
     Enable();
 
-    const ULONG float_1000000 = 0x49742400;
-    const ULONG float_1000 = 0x447a0000;
-    const ULONG float_0p5 = 0x3f000000;
+    ULONG hz = 60;
+    if (tick2 > tick1 && (tick2 - tick1) > 1000 && (tick2 - tick1) < 200000)
+    {
+        const ULONG float_1000000 = 0x49742400;
+        const ULONG float_1000 = 0x447a0000;
+        const ULONG float_0p5 = 0x3f000000;
 
-    ULONG delta = IEEESPFlt(tick2 - tick1);
-    ULONG hz = IEEESPDiv(float_1000000, delta);
-    ULONG mHz = IEEESPMul(float_1000, hz);
-    mHz = IEEESPAdd(mHz, float_0p5);   // + 0.5
-    mHz = IEEESPFix(mHz);
-    hz = IEEESPAdd(hz, float_0p5);
-    hz = IEEESPFix(hz);
+        ULONG delta = IEEESPFlt(tick2 - tick1);
+        ULONG hz_f = IEEESPDiv(float_1000000, delta);
+        ULONG mHz = IEEESPMul(float_1000, hz_f);
+        mHz = IEEESPAdd(mHz, float_0p5);   // + 0.5
+        mHz = IEEESPFix(mHz);
+        hz = IEEESPAdd(hz_f, float_0p5);
+        hz = IEEESPFix(hz);
 
-    bug("[VC] Detected refresh rate of %ld.%03ld Hz\n", mHz / 1000, mHz % 1000);
+        bug("[VC] Detected refresh rate of %ld.%03ld Hz\n", mHz / 1000, mHz % 1000);
+    }
     VC4Base->vc4_VertFreq = hz;
 
     VC4Base->vc4_Phase = 128;
@@ -898,7 +970,7 @@ static int InitCard(REGARG(struct BoardInfo* bi, "a0"), REGARG(const char **Tool
             {
                 VC4Base->vc4_SwitchMode = CSI;
             }
-            else if (m[0] == 'N' && m[1] == 'O' && m[3] == 'N' && m[4] == 'E' && m[5] == 0)
+            else if (m[0] == 'N' && m[1] == 'O' && m[2] == 'N' && m[3] == 'E' && m[4] == 0)
             {
                 VC4Base->vc4_SwitchMode = None;
             }
@@ -980,24 +1052,31 @@ static int InitCard(REGARG(struct BoardInfo* bi, "a0"), REGARG(const char **Tool
     VC4Base->vc4_ScalingKernel = BuddyAlloc(VC4Base, 11);
     ULONG kernel_start = BUDDY_OFFSET(VC4Base->vc4_ScalingKernel);
 
-    if (VC4Base->vc4_UseKernel)
-        if (VC4Base->vc4_VideoCore6)
-            compute_scaling_kernel((uint32_t *)0xf2404000, kernel_start, VC4Base->vc4_Kernel_B, VC4Base->vc4_Kernel_C);
-        else
-            compute_scaling_kernel((uint32_t *)0xf2402000, kernel_start, VC4Base->vc4_Kernel_B, VC4Base->vc4_Kernel_C);
-    else
-        if (VC4Base->vc4_VideoCore6)
-            compute_nearest_neighbour_kernel((uint32_t *)0xf2404000, kernel_start);
-        else
-            compute_nearest_neighbour_kernel((uint32_t *)0xf2402000, kernel_start);
-
     VC4Base->vc4_UnityKernel = BuddyAlloc(VC4Base, 11);
     ULONG unity_kernel = BUDDY_OFFSET(VC4Base->vc4_UnityKernel);
 
-    if (VC4Base->vc4_VideoCore6)
-        compute_nearest_neighbour_kernel(((uint32_t *)0xf2404000), unity_kernel);
+    if (VC4Base->vc4_VideoCore7)
+    {
+        VC7_UpdateScalingKernels(VC4Base);
+    }
     else
-        compute_nearest_neighbour_kernel(((uint32_t *)0xf2402000), unity_kernel);
+    {
+        if (VC4Base->vc4_UseKernel)
+            if (VC4Base->vc4_VideoCore6)
+                compute_scaling_kernel((uint32_t *)0xf2404000, kernel_start, VC4Base->vc4_Kernel_B, VC4Base->vc4_Kernel_C);
+            else
+                compute_scaling_kernel((uint32_t *)0xf2402000, kernel_start, VC4Base->vc4_Kernel_B, VC4Base->vc4_Kernel_C);
+        else
+            if (VC4Base->vc4_VideoCore6)
+                compute_nearest_neighbour_kernel((uint32_t *)0xf2404000, kernel_start);
+            else
+                compute_nearest_neighbour_kernel((uint32_t *)0xf2402000, kernel_start);
+
+        if (VC4Base->vc4_VideoCore6)
+            compute_nearest_neighbour_kernel(((uint32_t *)0xf2404000), unity_kernel);
+        else
+            compute_nearest_neighbour_kernel(((uint32_t *)0xf2402000), unity_kernel);
+    }
 
     /* If unicam.resource is new enough, let it construct unicam display list */
     struct Library *ub = (struct Library *)UnicamBase;
