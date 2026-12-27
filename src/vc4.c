@@ -410,6 +410,79 @@ static ULONG VC4_SpriteWord(struct VC4Base *VC4Base)
     return POS0_X(x) | POS0_Y(y) | POS0_ALPHA(0xff);
 }
 
+/* 6-bit frame counter of the HVS (DISPSTAT1 bits 17:12), two equal reads */
+static ULONG FrameCounter(void)
+{
+    volatile ULONG *stat = (ULONG*)(0xf2400000 + SCALER_DISPSTAT1);
+    ULONG a = 0, b = 1, n;
+
+    for (n = 0; n < 8 && a != b; n++)
+    {
+        a = (LE32(*stat) >> 12) & 63;
+        b = (LE32(*stat) >> 12) & 63;
+    }
+
+    return a;
+}
+
+/*
+    Free the replaced display lists the HVS no longer reads: two frames after
+    the switch (and at least 1 ms), or after 200 ms if the output is stopped.
+    With block = 1 wait (bounded) until there is room for one more.
+*/
+static void ReapLists(struct VC4Base *VC4Base, int block)
+{
+    ULONG t0 = LE32(*(volatile ULONG *)0xf2003004);
+
+    do
+    {
+        ULONG now = LE32(*(volatile ULONG *)0xf2003004);
+        ULONG frame = FrameCounter();
+        ULONG i, done = 0;
+
+        while (done < VC4Base->vc4_RetireCount)
+        {
+            ULONG frames = (frame - VC4Base->vc4_RetireFrame[done]) & 63;
+            ULONG us = now - VC4Base->vc4_RetireTime[done];
+
+            if (!((frames >= 2 && us >= 1000) || us >= 200000))
+                break;
+
+            BuddyFree(VC4Base, VC4Base->vc4_RetireList[done]);
+            done++;
+        }
+
+        for (i = done; i < VC4Base->vc4_RetireCount; i++)
+        {
+            VC4Base->vc4_RetireList[i - done] = VC4Base->vc4_RetireList[i];
+            VC4Base->vc4_RetireTime[i - done] = VC4Base->vc4_RetireTime[i];
+            VC4Base->vc4_RetireFrame[i - done] = VC4Base->vc4_RetireFrame[i];
+        }
+        VC4Base->vc4_RetireCount -= done;
+
+        if (LE32(*(volatile ULONG *)0xf2003004) - t0 > 250000)
+            break;
+    } while (block && VC4Base->vc4_RetireCount >= 8);
+}
+
+static void RetireList(struct VC4Base *VC4Base, ULONG list, ULONG frame)
+{
+    if (list == (ULONG)-1)
+        return;
+
+    ReapLists(VC4Base, 1);
+
+    if (VC4Base->vc4_RetireCount < 8)
+    {
+        ULONG i = VC4Base->vc4_RetireCount++;
+
+        VC4Base->vc4_RetireList[i] = list;
+        VC4Base->vc4_RetireTime[i] = LE32(*(volatile ULONG *)0xf2003004);
+        VC4Base->vc4_RetireFrame[i] = frame;
+    }
+    /* else: output stopped for 250 ms with 8 lists pending, keep the block (never free early) */
+}
+
 void SetPanning(REGARG(struct BoardInfo *b, "a0"), REGARG(UBYTE *addr, "a1"), 
                 REGARG(UWORD width, "d0"), REGARG(WORD x_offset, "d1"), REGARG(WORD y_offset, "d2"), 
                 REGARG(RGBFTYPE format, "d7"))
@@ -526,6 +599,7 @@ void SetPanning(REGARG(struct BoardInfo *b, "a0"), REGARG(UBYTE *addr, "a1"),
                 SetSpritePosition(b, VC4Base->vc4_MouseX, VC4Base->vc4_MouseY, format);
         }
         else {
+            ReapLists(VC4Base, 0);
             plane = BuddyAlloc(VC4Base, 8 + 18 + 4);
             pos = BUDDY_OFFSET(plane);
             int cnt = pos + 1;
@@ -613,6 +687,7 @@ void SetPanning(REGARG(struct BoardInfo *b, "a0"), REGARG(UBYTE *addr, "a1"),
         }
         else 
         {
+            ReapLists(VC4Base, 0);
             plane = BuddyAlloc(VC4Base, 2*18 + 4);
             pos = BUDDY_OFFSET(plane);
             int cnt = pos + 1;
@@ -731,13 +806,31 @@ void SetPanning(REGARG(struct BoardInfo *b, "a0"), REGARG(UBYTE *addr, "a1"),
     if (plane != VC4Base->vc4_ActivePlane)
     {
         volatile ULONG *stat = (ULONG*)(0xf2400000 + SCALER_DISPSTAT1);
+        ULONG f0, f1, line, late, t0;
 
-        // Wait for vertical blank before updating the display list
-        do { asm volatile("nop"); } while((LE32(*stat) & 0xfff) != VC4Base->vc4_DispSize.height);
-
+        /*
+            Switch at once instead of spinning until the line counter reads the
+            height: the 68k sometimes misses the whole blank (interrupts, other
+            tasks) and then loses a frame. The HVS takes DISPLIST1 at a frame
+            boundary, so the old list is still read until then and is freed
+            later (RetireList). A write in the blank or across a frame start
+            is "late": we can't tell which frame takes it, so count one more.
+        */
+        f0 = FrameCounter();
+        line = LE32(*stat) & 0xfff;
         wr32le((volatile uint32_t *)0xf2400024, pos);
-        BuddyFree(VC4Base, VC4Base->vc4_ActivePlane);
+        f1 = FrameCounter();
+        late = (line >= VC4Base->vc4_DispSize.height || f1 != f0) ? 1 : 0;
+        RetireList(VC4Base, VC4Base->vc4_ActivePlane, (f1 + late) & 63);
         VC4Base->vc4_ActivePlane = plane;
+
+        // Return once the new list is on screen, as before
+        t0 = LE32(*(volatile ULONG *)0xf2003004);
+        while (((FrameCounter() - f0) & 63) < 1 + late)
+        {
+            if (LE32(*(volatile ULONG *)0xf2003004) - t0 > 100000)
+                break;
+        }
     }
 }
 
