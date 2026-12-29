@@ -72,6 +72,20 @@ static inline void vc7_dlist_wr(struct VC4Base *VC4Base, ULONG word_idx, ULONG v
     vc7_wr32(VC4Base->vc4_VC7DlistBase + word_idx * 4UL, val);
 }
 
+/*
+    POS3 is the context word of a plane: the HVS keeps its own state there while the list runs. Writing it again in a
+    list on display shows as a flash of one frame, and Picasso96 asks for SetGC and SetPanning at every LoadView(), so
+    at every RethinkDisplay() (each window of a MUI program). It is written when the plane is new, at another place or
+    of another shape, and left alone otherwise.
+*/
+static inline void vc7_dlist_ctx(struct VC4Base *VC4Base, ULONG word_idx, ULONG *kept_idx)
+{
+    if (*kept_idx != word_idx) {
+        vc7_dlist_wr(VC4Base, word_idx, 0xc0c0c0c0UL);
+        *kept_idx = word_idx;
+    }
+}
+
 static inline void vc7_set_dlist_head(struct VC4Base *VC4Base, ULONG head)
 {
     ULONG off = VC4Base->vc4_VC7IsD0 ? VC7_HVS_D0_CH0_DLIST : VC7_HVS_C0_CH0_DLIST;
@@ -249,7 +263,15 @@ static void vc7_rebuild_rtg_dlist(struct VC4Base *VC4Base)
     if (!unity)
         vc7_dlist_wr(VC4Base, idx++, SCALER6_POS1_W(dst_w) | SCALER6_POS1_H(dst_h));
     vc7_dlist_wr(VC4Base, idx++, SCALER6_POS2_W(w) | SCALER6_POS2_H(h));
-    vc7_dlist_wr(VC4Base, idx++, 0xc0c0c0c0UL); /* POS3 Context */
+    {
+        /* POS3 Context: again when the size, the format or the scaling of the plane changed */
+        ULONG key = (w << 16) ^ h ^ (fmt_bits << 8) ^ (dst_w << 20) ^ (dst_h << 4) ^ (unity ? 0UL : 0x80000000UL);
+        if (VC4Base->vc4_VC7CtxKey != key) {
+            VC4Base->vc4_VC7CtxKey = key;
+            VC4Base->vc4_VC7CtxIdx = 0;
+        }
+        vc7_dlist_ctx(VC4Base, idx++, &VC4Base->vc4_VC7CtxIdx);
+    }
     vc7_dlist_wr(VC4Base, idx++, SCALER6_PTR0(VC7_UPM_BASE_RTG, VC7_UPM_HANDLE_RTG, 0UL));
     vc7_dlist_wr(VC4Base, idx++, VC4Base->vc4_VC7FbAddr);
     vc7_dlist_wr(VC4Base, idx++, (ULONG)VC4Base->vc4_VC7Pitch);
@@ -283,7 +305,7 @@ static void vc7_rebuild_rtg_dlist(struct VC4Base *VC4Base)
         VC4Base->vc4_VC7SpritePos0Idx = idx++;
         vc7_dlist_wr(VC4Base, idx++, SCALER6_CTL2_ALPHA_VAL(alpha12));
         VC4Base->vc4_VC7SpritePos2Idx = idx++;
-        vc7_dlist_wr(VC4Base, idx++, 0xc0c0c0c0UL);
+        vc7_dlist_ctx(VC4Base, idx++, &VC4Base->vc4_VC7SpriteCtxIdx);
         vc7_dlist_wr(VC4Base, idx++, SCALER6_PTR0(VC7_UPM_BASE_SPRITE, VC7_UPM_HANDLE_SPRITE, 0UL));
         VC4Base->vc4_VC7SpritePtr1Idx = idx++;
         vc7_dlist_wr(VC4Base, idx++, (ULONG)(MAXSPRITEWIDTH * 4U));
