@@ -260,18 +260,20 @@ static void vc7_rebuild_rtg_dlist(struct VC4Base *VC4Base)
     ULONG p0_start = idx++;
     vc7_dlist_wr(VC4Base, idx++, SCALER6_POS0_X(dst_x) | SCALER6_POS0_Y(dst_y));
     vc7_dlist_wr(VC4Base, idx++, ctl2);
+    ULONG pos1 = unity ? 0UL : (SCALER6_POS1_W(dst_w) | SCALER6_POS1_H(dst_h));
+    ULONG pos2 = SCALER6_POS2_W(w) | SCALER6_POS2_H(h);
     if (!unity)
-        vc7_dlist_wr(VC4Base, idx++, SCALER6_POS1_W(dst_w) | SCALER6_POS1_H(dst_h));
-    vc7_dlist_wr(VC4Base, idx++, SCALER6_POS2_W(w) | SCALER6_POS2_H(h));
-    {
-        /* POS3 Context: again when the size, the format or the scaling of the plane changed */
-        ULONG key = (w << 16) ^ h ^ (fmt_bits << 8) ^ (dst_w << 20) ^ (dst_h << 4) ^ (unity ? 0UL : 0x80000000UL);
-        if (VC4Base->vc4_VC7CtxKey != key) {
-            VC4Base->vc4_VC7CtxKey = key;
-            VC4Base->vc4_VC7CtxIdx = 0;
-        }
-        vc7_dlist_ctx(VC4Base, idx++, &VC4Base->vc4_VC7CtxIdx);
+        vc7_dlist_wr(VC4Base, idx++, pos1);
+    vc7_dlist_wr(VC4Base, idx++, pos2);
+
+    /* POS3 Context: again when the format (CTL0), the scaled size (POS1) or the source size (POS2) changed */
+    if (VC4Base->vc4_VC7CtxCtl0 != ctl0 || VC4Base->vc4_VC7CtxPos1 != pos1 || VC4Base->vc4_VC7CtxPos2 != pos2) {
+        VC4Base->vc4_VC7CtxCtl0 = ctl0;
+        VC4Base->vc4_VC7CtxPos1 = pos1;
+        VC4Base->vc4_VC7CtxPos2 = pos2;
+        VC4Base->vc4_VC7CtxIdx  = 0;
     }
+    vc7_dlist_ctx(VC4Base, idx++, &VC4Base->vc4_VC7CtxIdx);
     vc7_dlist_wr(VC4Base, idx++, SCALER6_PTR0(VC7_UPM_BASE_RTG, VC7_UPM_HANDLE_RTG, 0UL));
     vc7_dlist_wr(VC4Base, idx++, VC4Base->vc4_VC7FbAddr);
     vc7_dlist_wr(VC4Base, idx++, (ULONG)VC4Base->vc4_VC7Pitch);

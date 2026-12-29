@@ -72,7 +72,9 @@ struct VC4Base {
     ULONG                   vc4_VC7SpritePos2Idx;
     ULONG                   vc4_VC7SpritePtr1Idx;
     ULONG                   vc4_VC7CtxIdx;          /* where the context word of the screen plane is, 0: none yet */
-    ULONG                   vc4_VC7CtxKey;          /* what that plane was when its context word was written */
+    ULONG                   vc4_VC7CtxCtl0;         /* CTL0, POS1 (0: not scaled) and POS2 of that plane when its context */
+    ULONG                   vc4_VC7CtxPos1;         /* word was written */
+    ULONG                   vc4_VC7CtxPos2;
     ULONG                   vc4_VC7SpriteCtxIdx;    /* the same for the pointer plane */
     UWORD                   vc4_VC7DstX;
     UWORD                   vc4_VC7DstY;
