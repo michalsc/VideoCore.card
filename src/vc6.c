@@ -290,7 +290,8 @@ void VC6_SetPanning(REGARG(struct BoardInfo *b, "a0"), REGARG(UBYTE *addr, "a1")
             scale = scale_x;
         }
 
-        if (VC4Base->vc4_IntegerScaler)
+        // A mode larger than the display has no integer factor
+        if (VC4Base->vc4_IntegerScaler && scale <= 0x10000)
         {
             scale = 0x10000 / (ULONG)(0x10000 / scale);
         }
@@ -913,7 +914,7 @@ void VC6_ConstructUnicamDL(struct VC4Base *VC4Base)
             scale = scale_x;
         }
 
-        if (config & UNICAMF_INTEGER)
+        if ((config & UNICAMF_INTEGER) && scale <= 0x10000)
         {
             scale = 0x10000 / (ULONG)(0x10000 / scale);
         }
