@@ -388,21 +388,22 @@ static void vc4_Task()
 
                     switch (vmsg->cmd) {
                         case VCMD_SET_KERNEL:
+                            if (VC4Base->vc4_VideoCore7) {
+                                VC7_SetKernel(VC4Base, vmsg->SetKernel.kernel != 0, vmsg->SetKernel.b, vmsg->SetKernel.c);
+                                break;
+                            }
+
                             new_scaling_kernel = BuddyAlloc(VC4Base, 11);
                             kernel_start = BUDDY_OFFSET(new_scaling_kernel);
 
                             if (vmsg->SetKernel.kernel) {
-                                if (VC4Base->vc4_VideoCore7)
-                                    compute_scaling_kernel((uint32_t *)VC4Base->vc4_VC7DlistBase, kernel_start, vmsg->SetKernel.b, vmsg->SetKernel.c);
-                                else if (VC4Base->vc4_VideoCore6)
+                                if (VC4Base->vc4_VideoCore6)
                                     compute_scaling_kernel((uint32_t *)0xf2404000, kernel_start, vmsg->SetKernel.b, vmsg->SetKernel.c);
                                 else
                                     compute_scaling_kernel((uint32_t *)0xf2402000, kernel_start, vmsg->SetKernel.b, vmsg->SetKernel.c);
                             }
                             else {
-                                if (VC4Base->vc4_VideoCore7)
-                                    compute_nearest_neighbour_kernel((uint32_t *)VC4Base->vc4_VC7DlistBase, kernel_start);
-                                else if (VC4Base->vc4_VideoCore6)
+                                if (VC4Base->vc4_VideoCore6)
                                     compute_nearest_neighbour_kernel((uint32_t *)0xf2404000, kernel_start);
                                 else
                                     compute_nearest_neighbour_kernel((uint32_t *)0xf2402000, kernel_start);

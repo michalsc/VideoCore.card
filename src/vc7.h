@@ -18,7 +18,13 @@
 #define VC7_DLIST_RTG_HEAD           0x0200UL
 #define VC7_DLIST_BLANK_HEAD         0x0280UL
 #define VC7_DLIST_CLUT_OFFSET        0x0300UL
+/*
+ * Filter kernels, 11 words each. They have places of their own: the memory of BuddyAlloc() (0x000-0x2ff) contains
+ * the lists at 0x200 and 0x280, so a kernel from there overwrites the list on the display.
+ */
 #define VC7_DLIST_KERNEL_OFFSET      0x0420UL
+#define VC7_DLIST_KERNEL2_OFFSET     0x0400UL    /* VCMD_SET_KERNEL writes the smooth kernel which is not in use */
+#define VC7_DLIST_NEAREST_OFFSET     0x0430UL
 
 #define VC7_UPM_BASE_RTG             0UL
 #define VC7_UPM_HANDLE_RTG           0UL
@@ -28,6 +34,7 @@
 void VC7_InitHVS(struct VC4Base *VC4Base);
 volatile ULONG *VC7_GetStatAddr(struct VC4Base *VC4Base);
 void VC7_UpdateScalingKernels(struct VC4Base *VC4Base);
+void VC7_SetKernel(struct VC4Base *VC4Base, BOOL smooth, ULONG b, ULONG c);
 
 void VC7_SetDAC(struct BoardInfo *bi asm("a0"), RGBFTYPE format asm("d7"));
 void VC7_SetGC(struct BoardInfo *bi asm("a0"), struct ModeInfo *mode_info asm("a1"), BOOL border asm("d0"));
