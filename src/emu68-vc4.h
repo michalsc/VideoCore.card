@@ -137,6 +137,7 @@ struct VC4Base {
     volatile ULONG          vc4_VBlankCount;
     volatile ULONG          vc4_SpriteWord;
     volatile UBYTE          vc4_SpritePending;
+    struct Task * volatile  vc4_VBlankWaiter;       /* the task asleep in VBlank_Wait(), NULL: none */
 };
 
 void bug(const char * restrict format, ...);

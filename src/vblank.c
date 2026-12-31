@@ -20,6 +20,8 @@
 #include <exec/types.h>
 #include <exec/interrupts.h>
 #include <exec/nodes.h>
+#include <exec/execbase.h>
+#include <exec/tasks.h>
 #include <hardware/intbits.h>
 
 #include <proto/exec.h>
@@ -218,6 +220,16 @@ static ULONG VBlank_Interrupt(REGARG(struct BoardInfo *bi, "a1"))
     VBlank_SourceClear(VC4Base);                        /* write 1 to clear */
     VC4Base->vc4_VBlankCount++;
 
+    /* The task asleep in VBlank_Wait() waited for this blank only: it is gone from here on, so it does not keep
+       the interrupt switched on below */
+    if (VC4Base->vc4_VBlankWaiter != NULL)
+    {
+        struct Task *waiter = VC4Base->vc4_VBlankWaiter;
+
+        VC4Base->vc4_VBlankWaiter = NULL;
+        Signal(waiter, SIGF_SINGLE);
+    }
+
     /* Nobody waits and nothing is double buffered: switch the interrupt off until SetInterrupt() is called or a
        position of the sprite is queued. This comes before the sprite: a word queued after it switches the
        interrupt on again, a word queued before it is written below. */
@@ -266,7 +278,8 @@ static void VBlank_Arm(struct VC4Base *VC4Base)
 }
 
 /* rtg.library enables the interrupt when a task starts to wait and disables it at the screen switches.
-   A position of the sprite which waits keeps it on until the next vertical blank. Returns the previous state. */
+   A position of the sprite which waits, or a task asleep in VBlank_Wait(), keeps it on until the next vertical
+   blank. Returns the previous state. */
 static BOOL VBlank_SetInterrupt(REGARG(struct BoardInfo *b, "a0"), REGARG(BOOL enable, "d0"))
 {
     struct VC4Base *VC4Base = (struct VC4Base *)b->CardBase;
@@ -279,10 +292,47 @@ static BOOL VBlank_SetInterrupt(REGARG(struct BoardInfo *b, "a0"), REGARG(BOOL e
 
     if (enable)
         VBlank_Arm(VC4Base);
-    else if (!VC4Base->vc4_SpritePending)
+    else if (!VC4Base->vc4_SpritePending && VC4Base->vc4_VBlankWaiter == NULL)
         VBlank_SourceDisable(VC4Base);
 
     return previous;
+}
+
+BOOL VBlank_Wait(struct BoardInfo *bi)
+{
+    struct VC4Base *VC4Base = (struct VC4Base *)bi->CardBase;
+    struct ExecBase *SysBase = VC4Base->vc4_SysBase;
+    struct Task *me;
+
+    /* IDNestCnt is -1 while interrupts are enabled */
+    if (VC4Base->vc4_VBlankInterrupt == NULL || SysBase->IDNestCnt >= 0)
+        return FALSE;
+
+    me = FindTask(NULL);
+
+    /* Against another task only. The handler does nothing but clear the field: a blank which comes before the
+       task is in it finds nobody, one which comes after wakes it. */
+    Forbid();
+    if (VC4Base->vc4_VBlankWaiter != NULL)
+    {
+        Permit();
+        return FALSE;
+    }
+    SetSignal(0, SIGF_SINGLE);              /* a stale one would end the wait before the blank */
+    VC4Base->vc4_VBlankWaiter = me;
+    Permit();
+
+    /* The waiter first, then the source: the handler finds the task whenever the blank comes. The handler takes
+       the task away before it signals, so the loop ends on the blank and on nothing else. */
+    VBlank_Arm(VC4Base);
+
+    while (VC4Base->vc4_VBlankWaiter == me)
+        Wait(SIGF_SINGLE);
+
+    /* A blank which came before the first Wait() left the signal set: it is not the next caller's */
+    SetSignal(0, SIGF_SINGLE);
+
+    return TRUE;
 }
 
 void VBlank_WriteSprite(struct VC4Base *VC4Base, ULONG word)

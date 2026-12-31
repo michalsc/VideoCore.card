@@ -17,6 +17,7 @@
 #include "buddyalloc.h"
 #include "vc6.h"
 #include "vc7.h"
+#include "vblank.h"
 
 /* SCALER6 CTL0 bitfields */
 #define SCALER6_CTL0_END             (1UL << 31)
@@ -483,6 +484,10 @@ void VC7_WaitVerticalSync(__REGA0(struct BoardInfo *b), __REGD0(BOOL toggle))
     struct VC4Base *VC4Base = (struct VC4Base *)b->CardBase;
     (void)toggle;
     if (!VC4Base->vc4_HVS) return;
+
+    /* Asleep until the interrupt of the blank where there is one; the polling below is for a card without it */
+    if (VBlank_Wait(b))
+        return;
 
     volatile ULONG *stat = VC7_GetStatAddr(VC4Base);
     ULONG start_fr = (LE32(*stat) >> 16) & 0x3FUL;
