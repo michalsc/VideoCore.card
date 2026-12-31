@@ -13,10 +13,8 @@ endif()
 if(NOT TARGET unicam)
     add_subdirectory(unicam.resource EXCLUDE_FROM_ALL)
 endif()
-# Only the headers of gic400.library are needed, the library itself is in the Emu68 ROM
-if(NOT TARGET gic400_headers)
-    add_library(gic400_headers INTERFACE)
-    target_include_directories(gic400_headers INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/gic400.library/include)
+if(NOT TARGET gic400)
+    add_subdirectory(gic400.library EXCLUDE_FROM_ALL)
 endif()
 
 add_executable(VideoCore.card
@@ -37,7 +35,7 @@ target_include_directories(VideoCore.card PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/in
 target_compile_options(VideoCore.card PRIVATE -Os -m68040 -fomit-frame-pointer)
 target_compile_definitions(VideoCore.card PRIVATE VERSION_STRING="${VERSTRING}")
 target_link_options(VideoCore.card PRIVATE -ffreestanding -nostdlib -nostartfiles -Wl,-e,__start)
-target_link_libraries(VideoCore.card devicetree gic400_headers amiga unicam mailbox gic400)
+target_link_libraries(VideoCore.card devicetree amiga unicam mailbox gic400)
 target_compile_definitions(VideoCore.card PUBLIC CARD_NAME="VideoCore.card")
 
 install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/VideoCore.card DESTINATION VideoCore/)

@@ -44,10 +44,8 @@ struct VC4Base {
     struct IntuitionBase *  vc4_IntuitionBase;
     APTR                    vc4_DeviceTreeBase;
     APTR                    vc4_UnicamBase;
-    APTR                    vc4_MailBox;
+    APTR                    vc4_MailBoxBase;
     APTR                    vc4_HVS;
-    APTR                    vc4_RequestBase;
-    APTR                    vc4_Request;
     APTR                    vc4_BuddyAllocator;
     APTR                    vc4_MemBase;
     uint32_t                vc4_MemSize;
