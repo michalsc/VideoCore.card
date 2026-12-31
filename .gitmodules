@@ -7,3 +7,6 @@
 [submodule "gic400.library"]
 	path = gic400.library
 	url = https://github.com/michalsc/gic400.library.git
+[submodule "mailbox.resource"]
+	path = mailbox.resource
+	url = https://github.com/michalsc/mailbox.resource.git
