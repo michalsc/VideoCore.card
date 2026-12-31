@@ -72,8 +72,14 @@
 #define GIC400_MIN_VERSION  1
 #define GIC400_MIN_REVISION 3
 
-/* Reads of the pixelvalve while waiting for the first interrupt: about 20 ms, a few frames */
-#define VBLANK_TEST_READS   1000000
+/*
+    The free running counter of the system timer (CLO), 1 MHz, and how long to wait for the first interrupt.
+    The wait starts right after a vertical blank, as the measurement of the refresh rate ends at one, so it
+    must be longer than a frame: 100 ms are six frames at 60 Hz and two at 24 Hz. A number of reads is no
+    measure of time: a million of them take less than a frame on a Pi 4.
+*/
+#define SYSTIMER_CLO        0xf2003004
+#define VBLANK_TEST_US      100000
 
 int _strcmp(const char *s1, const char *s2);
 
@@ -378,6 +384,7 @@ BOOL VBlank_Init(struct BoardInfo *bi)
 {
     struct VC4Base *VC4Base = (struct VC4Base *)bi->CardBase;
     ULONG irq;
+    ULONG start;
 
     if (VC4Base->vc4_VideoCore7)
         VC4Base->vc4_VBlankPV = VC7_DISP_INTR_BASE;
@@ -420,11 +427,9 @@ BOOL VBlank_Init(struct BoardInfo *bi)
     VBlank_SourceClear(VC4Base);
     VBlank_SourceEnable(VC4Base);
 
-    /* Wait up to ~50 ms (a few frames at 60 Hz) for the first interrupt to arrive.
-       On BCM2712 (2.4 GHz), 1M MMIO reads can finish in < 16.67 ms, so allow 10M reads on VC7. */
-    ULONG test_reads = VC4Base->vc4_VideoCore7 ? (VBLANK_TEST_READS * 10UL) : VBLANK_TEST_READS;
-    for (ULONG n = 0; n < test_reads && VC4Base->vc4_VBlankCount == 0; n++)
-        (void)VBlank_SourcePending(VC4Base);
+    start = LE32(*(volatile ULONG *)SYSTIMER_CLO);
+    while (VC4Base->vc4_VBlankCount == 0 && LE32(*(volatile ULONG *)SYSTIMER_CLO) - start < VBLANK_TEST_US)
+        ;
 
     VBlank_SourceDisable(VC4Base);
 
