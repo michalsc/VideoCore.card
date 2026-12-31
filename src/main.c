@@ -276,6 +276,18 @@ static int FindCard(REGARG(struct BoardInfo* bi, "a0"), REGARG(struct VC4Base *V
 
 #include "messages.h"
 
+/*
+    First of the last 7 words of the pointer plane: X scale, Y scale, scratch, four kernel words.
+    The plane has one word more on VideoCore VI. NULL if there is no pointer plane (VideoCore VII, or no screen yet).
+*/
+static volatile uint32_t *vc4_MouseScaler(struct VC4Base *VC4Base)
+{
+    if (VC4Base->vc4_MouseCoord == NULL)
+        return NULL;
+
+    return &VC4Base->vc4_MouseCoord[VC4Base->vc4_VideoCore6 ? 10 : 9];
+}
+
 static void vc4_Task()
 {
     struct ExecBase *SysBase = *(struct ExecBase **)4;
@@ -336,10 +348,11 @@ static void vc4_Task()
                                 wr32le(&VC4Base->vc4_Kernel[2], kernel_start);
                                 wr32le(&VC4Base->vc4_Kernel[3], kernel_start);
 
-                                wr32le(&VC4Base->vc4_MouseCoord[12], kernel_start);
-                                wr32le(&VC4Base->vc4_MouseCoord[13], kernel_start);
-                                wr32le(&VC4Base->vc4_MouseCoord[14], kernel_start);
-                                wr32le(&VC4Base->vc4_MouseCoord[15], kernel_start);
+                                volatile uint32_t *mouse = vc4_MouseScaler(VC4Base);
+                                if (mouse != NULL) {
+                                    for (int i = 3; i < 7; i++)
+                                        wr32le(&mouse[i], kernel_start);
+                                }
                             }
                             BuddyFree(VC4Base, VC4Base->vc4_ScalingKernel);
                             VC4Base->vc4_ScalingKernel = new_scaling_kernel;
@@ -376,14 +389,11 @@ static void vc4_Task()
                                 wr32le(VC4Base->vc4_PlaneScalerY, val);
                             }
 
-                            if (VC4Base->vc4_ScaleX != 0x10000) {
-                                ULONG val = LE32(VC4Base->vc4_MouseCoord[9]);
-                                val = (val & 0x3fffffff) | (vmsg->SetScaler.val << 30);
-                                wr32le(&VC4Base->vc4_MouseCoord[9], val);
+                            if (VC4Base->vc4_ScaleX != 0x10000 && vc4_MouseScaler(VC4Base) != NULL) {
+                                volatile uint32_t *mouse = vc4_MouseScaler(VC4Base);
 
-                                val = LE32(VC4Base->vc4_MouseCoord[10]);
-                                val = (val & 0x3fffffff) | (vmsg->SetScaler.val << 30);
-                                wr32le(&VC4Base->vc4_MouseCoord[10], val);
+                                for (int i = 0; i < 2; i++)
+                                    wr32le(&mouse[i], (LE32(mouse[i]) & 0x3fffffff) | (vmsg->SetScaler.val << 30));
                             }
                             break;
                         
@@ -411,14 +421,11 @@ static void vc4_Task()
                                 wr32le(VC4Base->vc4_PlaneScalerY, val);
                             }
 
-                            if (VC4Base->vc4_ScaleX != 0x10000) {
-                                ULONG val = LE32(VC4Base->vc4_MouseCoord[9]);
-                                val = (val & 0xffffff00) | (vmsg->SetPhase.val & 0xff);
-                                wr32le(&VC4Base->vc4_MouseCoord[9], val);
+                            if (VC4Base->vc4_ScaleX != 0x10000 && vc4_MouseScaler(VC4Base) != NULL) {
+                                volatile uint32_t *mouse = vc4_MouseScaler(VC4Base);
 
-                                val = LE32(VC4Base->vc4_MouseCoord[10]);
-                                val = (val & 0xffffff00) | (vmsg->SetPhase.val & 0xff);
-                                wr32le(&VC4Base->vc4_MouseCoord[10], val);
+                                for (int i = 0; i < 2; i++)
+                                    wr32le(&mouse[i], (LE32(mouse[i]) & 0xffffff00) | (vmsg->SetPhase.val & 0xff));
                             }
                             break;
                         
