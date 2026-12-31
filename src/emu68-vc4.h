@@ -14,10 +14,9 @@
 #define STR(s) #s
 #define XSTR(s) STR(s)
 
-#define VC4CARD_VERSION  1
-#define VC4CARD_REVISION 0
+//#define VC4CARD_VERSION  2
+//#define VC4CARD_REVISION 2
 #define VC4CARD_PRIORITY 0
-#define MBOX_SIZE        (512 * 4)
 
 #define CLOCK_HZ        25000000
 
