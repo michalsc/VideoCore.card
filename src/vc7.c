@@ -184,8 +184,15 @@ static void vc7_update_sprite_dlist(struct VC4Base *VC4Base)
     vc7_dlist_wr(VC4Base, VC4Base->vc4_VC7SpritePtr1Idx, ptr);
 }
 
+static void vc7_put_kernel(struct VC4Base *VC4Base, ULONG idx)
+{
+    for (ULONG i = idx; i < idx + 4UL; i++)
+        vc7_dlist_wr(VC4Base, i, VC4Base->vc4_VC7Kernel);
+}
+
 static void vc7_rebuild_rtg_dlist(struct VC4Base *VC4Base)
 {
+    struct ExecBase *SysBase = VC4Base->vc4_SysBase;
     if (!VC4Base->vc4_VC7DlistBase || !VC4Base->vc4_VC7FbAddr || !VC4Base->vc4_VC7Width || !VC4Base->vc4_VC7Height)
         return;
 
@@ -257,20 +264,17 @@ static void vc7_rebuild_rtg_dlist(struct VC4Base *VC4Base)
     if (is_clut)
         vc7_dlist_wr(VC4Base, idx++, SCALER6_PALETTE_8BIT(VC7_DLIST_CLUT_OFFSET));
 
+    ULONG kernel_idx = 0;
     if (!unity) {
-        ULONG kernel_off = VC4Base->vc4_UseKernel
-            ? VC7_DLIST_KERNEL_OFFSET
-            : BUDDY_OFFSET(VC4Base->vc4_UnityKernel);
         ULONG ppf_x = SCALER6_PPF_AGC | ((VC4Base->vc4_ScaleX & 0xFFFFFUL) << 8);
         ULONG ppf_y = SCALER6_PPF_AGC | ((VC4Base->vc4_ScaleY & 0xFFFFFUL) << 8);
         vc7_dlist_wr(VC4Base, idx++, 0UL);
         vc7_dlist_wr(VC4Base, idx++, ppf_x);
         vc7_dlist_wr(VC4Base, idx++, ppf_y);
         vc7_dlist_wr(VC4Base, idx++, 0UL);
-        vc7_dlist_wr(VC4Base, idx++, kernel_off);
-        vc7_dlist_wr(VC4Base, idx++, kernel_off);
-        vc7_dlist_wr(VC4Base, idx++, kernel_off);
-        vc7_dlist_wr(VC4Base, idx++, kernel_off);
+        kernel_idx = idx;
+        vc7_put_kernel(VC4Base, idx);
+        idx += 4;
     }
 
     vc7_dlist_wr(VC4Base, p0_start, ctl0 | SCALER6_CTL0_NEXT(idx - p0_start));
@@ -298,6 +302,13 @@ static void vc7_rebuild_rtg_dlist(struct VC4Base *VC4Base)
     }
 
     vc7_dlist_wr(VC4Base, idx, SCALER6_CTL0_END);
+
+    /* VC7_SetKernel() may have run in the message task since the kernel words were written: once more, with the place */
+    Forbid();
+    VC4Base->vc4_VC7KernelIdx = kernel_idx;
+    if (kernel_idx != 0)
+        vc7_put_kernel(VC4Base, kernel_idx);
+    Permit();
 
     if (VC4Base->vc4_Enabled)
         vc7_set_dlist_head(VC4Base, VC7_DLIST_RTG_HEAD);
@@ -357,7 +368,6 @@ void VC7_InitHVS(struct VC4Base *VC4Base)
 void VC7_UpdateScalingKernels(struct VC4Base *VC4Base)
 {
     volatile uint32_t *dlist = (volatile uint32_t *)VC4Base->vc4_VC7DlistBase;
-    ULONG unity_start  = BUDDY_OFFSET(VC4Base->vc4_UnityKernel);
 
     /* Official Linux vc4_hvs.c Mitchell-Netravali (B=1/3, C=1/3) 4-tap cubic PPF kernel */
     const ULONG w0 = VC7_PPF_WORD(  0,  -2,  -6);
@@ -379,7 +389,36 @@ void VC7_UpdateScalingKernels(struct VC4Base *VC4Base)
     vc7_dlist_wr(VC4Base, k++, w1);
     vc7_dlist_wr(VC4Base, k++, w0);
 
-    compute_nearest_neighbour_kernel(dlist, unity_start);
+    compute_nearest_neighbour_kernel(dlist, VC7_DLIST_NEAREST_OFFSET);
+
+    VC4Base->vc4_VC7Kernel = VC4Base->vc4_UseKernel ? VC7_DLIST_KERNEL_OFFSET : VC7_DLIST_NEAREST_OFFSET;
+}
+
+/* VCMD_SET_KERNEL: smooth with the Mitchell-Netravali parameters b and c (FLOAT), or nearest neighbour */
+void VC7_SetKernel(struct VC4Base *VC4Base, BOOL smooth, ULONG b, ULONG c)
+{
+    struct ExecBase *SysBase = VC4Base->vc4_SysBase;
+    ULONG old_kernel = VC4Base->vc4_VC7Kernel;
+    ULONG new_kernel = VC7_DLIST_NEAREST_OFFSET;    /* written once at the start, never changes */
+
+    if (smooth) {
+        new_kernel = (old_kernel == VC7_DLIST_KERNEL_OFFSET) ? VC7_DLIST_KERNEL2_OFFSET : VC7_DLIST_KERNEL_OFFSET;
+        compute_scaling_kernel((volatile uint32_t *)VC4Base->vc4_VC7DlistBase, new_kernel, b, c);
+    }
+
+    /*
+     * rtg.library may be building a list of another form in another task: change the words only where all four old
+     * kernels stand. That build puts the new kernel in itself at its end.
+     */
+    Forbid();
+    ULONG idx = VC4Base->vc4_VC7KernelIdx, n = 0;
+    VC4Base->vc4_UseKernel = smooth ? 1 : 0;
+    VC4Base->vc4_VC7Kernel = new_kernel;
+    while (idx != 0 && n < 4UL && vc7_rd32(VC4Base->vc4_VC7DlistBase + (idx + n) * 4UL) == old_kernel)
+        n++;
+    if (n == 4UL)
+        vc7_put_kernel(VC4Base, idx);
+    Permit();
 }
 
 void VC7_SetDAC(struct BoardInfo *bi asm("a0"), RGBFTYPE format asm("d7"))

@@ -68,6 +68,8 @@ struct VC4Base {
     ULONG                   vc4_VC7SpritePos0Idx;
     ULONG                   vc4_VC7SpritePos2Idx;
     ULONG                   vc4_VC7SpritePtr1Idx;
+    ULONG                   vc4_VC7Kernel;          /* filter kernel in use, offset in the list memory */
+    ULONG                   vc4_VC7KernelIdx;       /* first of its four words in the RTG list, 0: not scaled */
     UWORD                   vc4_VC7DstX;
     UWORD                   vc4_VC7DstY;
 
